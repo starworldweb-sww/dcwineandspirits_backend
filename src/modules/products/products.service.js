@@ -10,7 +10,7 @@ import {
 const LANGUAGE_ID = 1;
 const STORE_ID = 0;
 const CUSTOMER_GROUP_ID = 1;
-const DEFAULT_LIMIT = 48;
+const DEFAULT_LIMIT = 96;
 const MAX_LIMIT = 100;
 
 const buildBreadcrumbs = async (categoryId) => {
@@ -205,7 +205,7 @@ const mapProducts = async (
     const desc = descriptions.find((d) => d.product_id === product.product_id);
     return {
       id: product.product_id,
-       model: product.model ?? null,   // NEW: model no.
+      model: product.model ?? null,   // NEW: model no.
       sku: product.sku ?? null,       // NEW: SKU
       mpn: product.mpn ?? null,       // NEW: MPN
       name: desc?.name ?? null,
@@ -322,21 +322,50 @@ const getDisplayGroup = (p) => {
   return 1;
 };
 
+// const compareWithinGroup = (a, b, sort, priceGetter) => {
+//   if (sort === "price_asc") return priceGetter(a) - priceGetter(b);
+//   if (sort === "price_desc") return priceGetter(b) - priceGetter(a);
+//   if (sort === "name_asc") return (a.name ?? "").localeCompare(b.name ?? "");
+//     return Number(b.viewed ?? 0) - Number(a.viewed ?? 0);
+
+// };
+
+// // priceGetter optional hai, default final_price field use karega
+// const applyDisplayOrder = (
+//   products,
+//   sort,
+//   priceGetter = (p) => Number(p.final_price),
+// ) => {
+//   return [...products].sort((a, b) => {
+//     const groupDiff = getDisplayGroup(a) - getDisplayGroup(b);
+//     if (groupDiff !== 0) return groupDiff;
+//     return compareWithinGroup(a, b, sort, priceGetter);
+//   });
+// };
+
 const compareWithinGroup = (a, b, sort, priceGetter) => {
   if (sort === "price_asc") return priceGetter(a) - priceGetter(b);
   if (sort === "price_desc") return priceGetter(b) - priceGetter(a);
   if (sort === "name_asc") return (a.name ?? "").localeCompare(b.name ?? "");
-    return Number(b.viewed ?? 0) - Number(a.viewed ?? 0);
-
+  return Number(b.viewed ?? 0) - Number(a.viewed ?? 0);
 };
 
-// priceGetter optional hai, default final_price field use karega
 const applyDisplayOrder = (
   products,
   sort,
   priceGetter = (p) => Number(p.final_price),
 ) => {
+  const isExplicitSort =
+    sort === "price_asc" || sort === "price_desc" || sort === "name_asc";
+
   return [...products].sort((a, b) => {
+    if (isExplicitSort) {
+
+      const stockDiff = Number(!a.in_stock) - Number(!b.in_stock);
+      if (stockDiff !== 0) return stockDiff;
+      return compareWithinGroup(a, b, sort, priceGetter);
+    }
+
     const groupDiff = getDisplayGroup(a) - getDisplayGroup(b);
     if (groupDiff !== 0) return groupDiff;
     return compareWithinGroup(a, b, sort, priceGetter);
@@ -751,90 +780,91 @@ const resolveSlugOrId = async (slugOrId) => {
 };
 
 const getProductsSummary = async (productIds) => {
-    if (!productIds.length) return [];
+  if (!productIds.length) return [];
 
-    const now = new Date();
+  const now = new Date();
 
-    const [products, descriptions, seoUrls, specials, manufacturers, reviewMap] = await Promise.all([
-        prisma.oc_product.findMany({
-            where: { product_id: { in: productIds }, status: true },
-            select: {
-                product_id: true,
-                image: true,
-                price: true,
-                manufacturer_id: true,
-                quantity: true,
-                sort_order: true,
-                viewed: true, 
+  const [products, descriptions, seoUrls, specials, manufacturers, reviewMap] = await Promise.all([
+    prisma.oc_product.findMany({
+      where: { product_id: { in: productIds }, status: true },
+      select: {
+        product_id: true,
+        image: true,
+        price: true,
+        manufacturer_id: true,
+        quantity: true,
+        sort_order: true,
+        viewed: true,
 
-            },
-        }),
-        prisma.oc_product_description.findMany({
-            where: { product_id: { in: productIds }, language_id: LANGUAGE_ID },
-            select: { product_id: true, name: true },
-        }),
-        prisma.oc_seo_url.findMany({
-            where: {
-                query: { in: productIds.map((id) => `product_id=${id}`) },
-                store_id: STORE_ID,
-                language_id: LANGUAGE_ID,
-            },
-            select: { query: true, keyword: true },
-        }),
-        prisma.oc_product_special.findMany({
-            where: { product_id: { in: productIds }, customer_group_id: CUSTOMER_GROUP_ID },
-            select: { product_id: true, price: true, date_start: true, date_end: true, priority: true },
-        }),
-        prisma.oc_manufacturer.findMany({
-            select: { manufacturer_id: true, name: true, image: true },
-        }),
-        getReviewSummaryMap(productIds),
-    ]);
+      },
+    }),
+    prisma.oc_product_description.findMany({
+      where: { product_id: { in: productIds }, language_id: LANGUAGE_ID },
+      select: { product_id: true, name: true },
+    }),
+    prisma.oc_seo_url.findMany({
+      where: {
+        query: { in: productIds.map((id) => `product_id=${id}`) },
+        store_id: STORE_ID,
+        language_id: LANGUAGE_ID,
+      },
+      select: { query: true, keyword: true },
+    }),
+    prisma.oc_product_special.findMany({
+      where: { product_id: { in: productIds }, customer_group_id: CUSTOMER_GROUP_ID },
+      select: { product_id: true, price: true, date_start: true, date_end: true, priority: true },
+    }),
+    prisma.oc_manufacturer.findMany({
+      select: { manufacturer_id: true, name: true, image: true },
+    }),
+    getReviewSummaryMap(productIds),
+  ]);
 
-    const descMap = new Map(descriptions.map((d) => [d.product_id, d.name]));
-    const seoMap = new Map(seoUrls.map((s) => [s.query, s.keyword]));
-    const manufacturerMap = new Map(manufacturers.map((m) => [m.manufacturer_id, m]));
+  const descMap = new Map(descriptions.map((d) => [d.product_id, d.name]));
+  const seoMap = new Map(seoUrls.map((s) => [s.query, s.keyword]));
+  const manufacturerMap = new Map(manufacturers.map((m) => [m.manufacturer_id, m]));
 
-    const specialsMap = new Map();
-    for (const s of specials) {
-        if (!specialsMap.has(s.product_id)) specialsMap.set(s.product_id, []);
-        specialsMap.get(s.product_id).push(s);
-    }
+  const specialsMap = new Map();
+  for (const s of specials) {
+    if (!specialsMap.has(s.product_id)) specialsMap.set(s.product_id, []);
+    specialsMap.get(s.product_id).push(s);
+  }
 
-    const data = products.map((p) => {
-        const productSpecials = specialsMap.get(p.product_id) ?? [];
-        const activeSpecial = productSpecials
-            .filter((s) => isDateActive(s.date_start, s.date_end, now))
-            .sort((a, b) => a.priority - b.priority)[0];
+  const data = products.map((p) => {
+    const productSpecials = specialsMap.get(p.product_id) ?? [];
+    const activeSpecial = productSpecials
+      .filter((s) => isDateActive(s.date_start, s.date_end, now))
+      .sort((a, b) => a.priority - b.priority)[0];
 
-        const finalPrice = activeSpecial?.price ?? p.price;
-        const brand = manufacturerMap.get(p.manufacturer_id);
-        const reviewData = reviewMap.get(p.product_id);
+    const finalPrice = activeSpecial?.price ?? p.price;
+    const brand = manufacturerMap.get(p.manufacturer_id);
+    const reviewData = reviewMap.get(p.product_id);
 
-        return {
-            product_id: p.product_id,
-            name: descMap.get(p.product_id) ?? null,
-            image: p.image,
-            price: p.price,
-            special_price: activeSpecial?.price ?? null,
-            final_price: finalPrice, // sorting ke liye
-            in_stock: p.quantity > 0,
-            sort_order: p.sort_order,
-            viewed: p.viewed ?? 0,
-            manufacturer: brand
-                ? { manufacturer_id: brand.manufacturer_id, name: brand.name, image: brand.image }
-                : null,
-            seo_url: seoMap.get(`product_id=${p.product_id}`) ?? null,
-            review_count: reviewData?.count ?? 0,
-            average_rating: reviewData?.avg ?? 0,
-        };
-    });
+    return {
+      product_id: p.product_id,
+      name: descMap.get(p.product_id) ?? null,
+      image: p.image,
+      price: p.price,
+      special_price: activeSpecial?.price ?? null,
+      final_price: finalPrice, // sorting ke liye
+      in_stock: p.quantity > 0,
+      sort_order: p.sort_order,
+      viewed: p.viewed ?? 0,
+      manufacturer: brand
+        ? { manufacturer_id: brand.manufacturer_id, name: brand.name, image: brand.image }
+        : null,
+      seo_url: seoMap.get(`product_id=${p.product_id}`) ?? null,
+      review_count: reviewData?.count ?? 0,
+      average_rating: reviewData?.avg ?? 0,
+    };
+  });
 
-    // Price: max to min ke bajaye normally low to high behtar hota hai,
-    // agar aapko high to low chahiye to (a,b)=>b - a kar dena
-    data.sort((a, b) => Number(a.final_price) - Number(b.final_price));
+  // Price: max to min ke bajaye normally low to high behtar hota hai,
+  // agar aapko high to low chahiye to (a,b)=>b - a kar dena
+  // data.sort((a, b) => Number(a.final_price) - Number(b.final_price));
+  data.sort((a, b) => Number(a.final_price) - Number(b.final_price));
 
-    return data;
+  return data;
 };
 
 const getCategoryData = async (categoryId, query) => {
@@ -869,13 +899,13 @@ const getCategoryData = async (categoryId, query) => {
   const [subCategoryDescs, subCategorySeoMap] = await Promise.all([
     subCategoryIds.length
       ? prisma.oc_category_description.findMany({
-          where: {
-            category_id: { in: subCategoryIds },
-            language_id: LANGUAGE_ID,
-          },
-          orderBy: { name: "asc" },
-          select: { category_id: true, name: true },
-        })
+        where: {
+          category_id: { in: subCategoryIds },
+          language_id: LANGUAGE_ID,
+        },
+        orderBy: { name: "asc" },
+        select: { category_id: true, name: true },
+      })
       : Promise.resolve([]),
     subCategoryIds.length
       ? fetchSeoMap(subCategoryIds.map((id) => `category_id=${id}`))
@@ -924,7 +954,10 @@ const getCategoryData = async (categoryId, query) => {
     productOptionMap,
   });
 
-  const sortedProducts = applyDisplayOrder(filtered, sort);
+  // const sortedProducts = applyDisplayOrder(filtered, sort);
+  const sortedProducts = applyDisplayOrder(filtered, sort, (p) =>
+    getEffectivePrice(p.price, p.special_price),
+  );
   const cleanedProducts = sortedProducts.map(
     ({ id, category_ids, sort_order, viewed, ...rest }) => rest,
   );
@@ -960,6 +993,7 @@ const getCategoryData = async (categoryId, query) => {
 };
 
 const getManufacturerData = async (manufacturerId, query = {}) => {
+  
   const page = parsePositiveInt(query.page, 1);
   const limit = Math.min(
     parsePositiveInt(query.limit, DEFAULT_LIMIT),
@@ -1024,7 +1058,10 @@ const getManufacturerData = async (manufacturerId, query = {}) => {
   //     sortedProducts = [...filtered].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
   // }
 
-  const sortedProducts = applyDisplayOrder(filtered, sort);
+  // const sortedProducts = applyDisplayOrder(filtered, sort);
+  const sortedProducts = applyDisplayOrder(filtered, sort, (p) =>
+    getEffectivePrice(p.price, p.special_price),
+  );
   // "default" keeps the price-ascending order getProductsSummary already applies
 
   // drop helper-only fields before sending to the client
@@ -1059,7 +1096,7 @@ const getManufacturerData = async (manufacturerId, query = {}) => {
 
 export const getProductBySlugOrIdService = async (slugOrId, query = {}) => {
   const resolved = await resolveSlugOrId(slugOrId);
-
+  
   if (!resolved) {
     return { type: "not_found" };
   }
@@ -1349,13 +1386,13 @@ const getFullProductData = async (productId) => {
   const [optionDescs, optionValues, optionValueRows] = await Promise.all([
     optionIds.length
       ? prisma.oc_option_description.findMany({
-          where: { option_id: { in: optionIds }, language_id: LANGUAGE_ID },
-        })
+        where: { option_id: { in: optionIds }, language_id: LANGUAGE_ID },
+      })
       : [],
     productOptionValueIds.length
       ? prisma.oc_product_option_value.findMany({
-          where: { product_option_id: { in: productOptionValueIds } },
-        })
+        where: { product_option_id: { in: productOptionValueIds } },
+      })
       : [],
     [], // placeholder, not used directly
   ]);
@@ -1366,11 +1403,11 @@ const getFullProductData = async (productId) => {
   const allOptionValueIds = optionValues.map((v) => v.option_value_id);
   const optionValueDescs = allOptionValueIds.length
     ? await prisma.oc_option_value_description.findMany({
-        where: {
-          option_value_id: { in: allOptionValueIds },
-          language_id: LANGUAGE_ID,
-        },
-      })
+      where: {
+        option_value_id: { in: allOptionValueIds },
+        language_id: LANGUAGE_ID,
+      },
+    })
     : [];
   const optionValueDescMap = new Map(
     optionValueDescs.map((d) => [d.option_value_id, d.name]),
@@ -1404,8 +1441,8 @@ const getFullProductData = async (productId) => {
   const attributeIds = attributeRows.map((a) => a.attribute_id);
   const attributeDescs = attributeIds.length
     ? await prisma.oc_attribute_description.findMany({
-        where: { attribute_id: { in: attributeIds }, language_id: LANGUAGE_ID },
-      })
+      where: { attribute_id: { in: attributeIds }, language_id: LANGUAGE_ID },
+    })
     : [];
   const attributeDescMap = new Map(
     attributeDescs.map((d) => [d.attribute_id, d.name]),
@@ -1430,9 +1467,9 @@ const getFullProductData = async (productId) => {
   const downloadIds = downloadRows.map((d) => d.download_id);
   const downloads = downloadIds.length
     ? await prisma.oc_download_description.findMany({
-        where: { download_id: { in: downloadIds }, language_id: LANGUAGE_ID },
-        select: { download_id: true, name: true },
-      })
+      where: { download_id: { in: downloadIds }, language_id: LANGUAGE_ID },
+      select: { download_id: true, name: true },
+    })
     : [];
 
   const manufacturer_seo = await prisma.oc_seo_url.findFirst({
@@ -1485,11 +1522,11 @@ const getFullProductData = async (productId) => {
 
     manufacturer: manufacturer
       ? {
-          manufacturer_id: manufacturer.manufacturer_id,
-          name: manufacturer.name,
-          image: manufacturer.image,
-          manufacturer_seo_url: manufacturer_seo?.keyword ?? null,
-        }
+        manufacturer_id: manufacturer.manufacturer_id,
+        name: manufacturer.name,
+        image: manufacturer.image,
+        manufacturer_seo_url: manufacturer_seo?.keyword ?? null,
+      }
       : null,
 
     options,
@@ -1627,13 +1664,13 @@ export const searchAllProductService = async (query) => {
   const seoUrls =
     productIds.length > 0
       ? await prisma.oc_seo_url.findMany({
-          where: {
-            query: { in: productIds },
-            store_id: 0,
-            language_id: LANGUAGE_ID,
-          },
-          select: { query: true, keyword: true },
-        })
+        where: {
+          query: { in: productIds },
+          store_id: 0,
+          language_id: LANGUAGE_ID,
+        },
+        select: { query: true, keyword: true },
+      })
       : [];
   const slugMap = Object.fromEntries(
     seoUrls.map((s) => [s.query.split("product_id=")[1], s.keyword]),
@@ -1745,10 +1782,10 @@ export const getSearchResultsService = async (query) => {
   const allManufacturers =
     allManufacturerIds.length > 0
       ? await prisma.oc_manufacturer.findMany({
-          where: { manufacturer_id: { in: allManufacturerIds } },
-          orderBy: [{ sort_order: "asc" }, { name: "asc" }],
-          select: { manufacturer_id: true, name: true, image: true },
-        })
+        where: { manufacturer_id: { in: allManufacturerIds } },
+        orderBy: [{ sort_order: "asc" }, { name: "asc" }],
+        select: { manufacturer_id: true, name: true, image: true },
+      })
       : [];
 
   const brandSeo = await fetchSeoMap(

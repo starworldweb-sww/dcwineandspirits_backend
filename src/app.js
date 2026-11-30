@@ -37,6 +37,7 @@ export const createApp = () => {
 
     const allowedOrigins = [
         "http://localhost:3000",
+        "http://localhost:3001",
         // "https://www.wineandchampagnegifts.com/",
         // "https://wineandchampagnegifts.com/",
         // "https://admin.wineandchampagnegifts.com/",
