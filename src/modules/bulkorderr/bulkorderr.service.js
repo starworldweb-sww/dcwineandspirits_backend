@@ -29,7 +29,7 @@ const fail = (message) => ({ error: message });
 
 // The frontend checks too, but anyone can call this endpoint, so check again.
 // Returns { payload } (cleaned copy) or { error }.
-const cleanPayload = (body) => {
+export const cleanPayload = (body) => {
   const c = body?.customer || {};
   const customer = {
     name: line(c.name, 100),

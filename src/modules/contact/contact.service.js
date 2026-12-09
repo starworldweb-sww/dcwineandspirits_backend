@@ -1,16 +1,84 @@
 import { transporter } from "../../config/nodemiller.js";
+import ExcelJS from "exceljs"; // already installed if bulkorderhelper.js uses it
+import { cleanPayload, saveBulkOrder } from "../bulkorderr/bulkorderr.service.js";
+// ---- Excel template layout (change here if the template changes) ----
+const FIRST_RECIPIENT_ROW = 10; // header is on row 9, data starts on row 10
+const LAST_RECIPIENT_ROW = 25; // instructions are in C26, so recipients stop at row 25
+
+// Step A: read the text of a cell safely.
+// Excel cells can hold plain text, numbers, hyperlinks (emails), formulas or rich text.
+const cellText = (cell) => {
+  const value = cell?.value;
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    if (Array.isArray(value.richText))
+      return value.richText.map((p) => p.text).join("");
+    if (value.text !== undefined) return String(value.text); // hyperlink
+    if (value.result !== undefined) return String(value.result); // formula
+    return "";
+  }
+  return String(value);
+};
+
+// Step B: read the uploaded Excel file (buffer) and return the data in the same
+// shape the online form sends: { customer, rows, instructions }
+const parseBulkOrderXlsx = async (fileBuffer) => {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(fileBuffer);
+
+  const sheet = workbook.worksheets[0];
+  if (!sheet) throw new Error("The Excel file has no sheet");
+
+  const readCell = (address) => cellText(sheet.getCell(address)).trim();
+
+  // Customer fields are in C3:C7
+  const customer = {
+    name: readCell("C3"),
+    email: readCell("C4"),
+    mobile: readCell("C5"),
+    company: readCell("C6"),
+    billing: readCell("C7"),
+  };
+
+  // Recipient table: A = Sr. No., B = Recipient, C = Address, D = Mobile,
+  // E = Product, F = Message, G = Remarks
+  const rows = [];
+  for (
+    let rowNumber = FIRST_RECIPIENT_ROW;
+    rowNumber <= LAST_RECIPIENT_ROW;
+    rowNumber++
+  ) {
+    const excelRow = sheet.getRow(rowNumber);
+    const recipientRow = {
+      recipient: cellText(excelRow.getCell(2)).trim(),
+      address: cellText(excelRow.getCell(3)).trim(),
+      mobile: cellText(excelRow.getCell(4)).trim(),
+      product: cellText(excelRow.getCell(5)).trim(),
+      message: cellText(excelRow.getCell(6)).trim(),
+      remarks: cellText(excelRow.getCell(7)).trim(),
+    };
+
+    // Skip completely empty rows (the template has blank rows)
+    const isEmptyRow = Object.values(recipientRow).every((v) => v === "");
+    if (isEmptyRow) continue;
+
+    rows.push(recipientRow);
+  }
+
+  return { customer, rows, instructions: readCell("C26") };
+};
 
 const FONT_STACK = "'Helvetica Neue', Helvetica, Arial, sans-serif";
 const COLOR_MAROON = "#98022e";
 const COLOR_LIGHT = "#eeeeee";
 const COLOR_WHITE = "#ffffff";
-export const contactServices = async (data) => {
 
-    const contact_data = await transporter.sendMail({
-        from: `${data?.email} <${data?.email}>`,
-        to: "contact@dcwineandspirits.com",
-        subject: ` New Contact Form Submission from ${data?.email}`,
-        html: `
+export const contactServices = async (data) => {
+  const contact_data = await transporter.sendMail({
+    from: `${data?.email} <${data?.email}>`,
+    to: "contact@dcwineandspirits.com",
+    subject: ` New Contact Form Submission from ${data?.email}`,
+    html: `
         <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; background-color: #f4f4f4; padding: 30px;">
             
             <!-- Card Wrapper -->
@@ -85,7 +153,7 @@ export const contactServices = async (data) => {
             </div>
         </div>
     `,
-        text: `
+    text: `
 New Contact Form Submission - DC Wine & Spirits
 =====================================================
 Email:   ${data?.email}
@@ -93,139 +161,241 @@ Mobile:  ${data?.phone}
 Message: ${data?.message}
 =====================================================
 Reply at: ${data?.email}
-    `.trim()
-    });
+    `.trim(),
+  });
 
-    return contact_data;
-}
+  return contact_data;
+};
 
+// ---- helpers for bulk order ----
+const httpError = (status, message) => {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+};
 
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 
+// "+1 (202) 459-8489" -> "2024598489"
+const normalizeMobile = (value) => {
+  let digits = String(value ?? "").replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("1")) digits = digits.slice(1);
+  return digits;
+};
 
 export const bulkOrderServices = async (data) => {
-  // data expected shape: { name, email, mobile_no, file }
-  // `file` comes from multer memoryStorage — has originalname, buffer, mimetype
- 
-  // ================= EMAIL 1: to DC Wine & Spirits team =================
-  const adminMail = await transporter.sendMail({
-    from: `DC Wine & Spirits <contact@dcwineandspirits.com>`,
-    replyTo: data?.email,
-    to: "contact@dcwineandspirits.com",
-    subject: `New Bulk Order Submission from ${data?.name}`,
-    attachments: data?.file
-      ? [
-          {
-            filename: data.file.originalname,
-            content: data.file.buffer,
-          },
-        ]
-      : [],
-    html: `
+  // data: { name, email, mobile_no, file } — file comes from multer memoryStorage
+
+  // Step 1: file must be there
+  if (!data?.file?.buffer) {
+    throw httpError(400, "Please upload the bulk order file");
+  }
+
+  // Step 2: read the Excel file
+  let parsed;
+  try {
+    parsed = await parseBulkOrderXlsx(data.file.buffer);
+  } catch (parseError) {
+    console.error("Bulk order Excel parse error:", parseError);
+    throw httpError(
+      400,
+      "Could not read the Excel file. Please upload the original bulk order form.",
+    );
+  }
+
+  // Step 3: name / email / mobile typed in the popup win over the sheet values
+  const customer = {
+    ...parsed.customer,
+    name: (data?.name || parsed.customer.name || "").trim(),
+    email: (data?.email || parsed.customer.email || "").trim(),
+    mobile: normalizeMobile(data?.mobile_no || parsed.customer.mobile),
+  };
+
+  // Step 4: same validation as the online form
+  const checked = cleanPayload({
+    customer,
+    rows: parsed.rows,
+    instructions: parsed.instructions,
+  });
+  if (checked.error) {
+    throw httpError(400, checked.error);
+  }
+
+  // Step 5: save to DB. If this fails we still send the emails (with the
+  // Excel file attached) so the order is never lost.
+  let orderNo;
+  let dbSaved = true;
+  try {
+    const saved = await saveBulkOrder(checked.payload);
+    orderNo = saved.orderNo;
+  } catch (dbError) {
+    dbSaved = false;
+    console.error("Bulk order DB save error:", dbError, "Cause:", dbError.cause);
+    // fallback reference so the emails still have an order number
+    orderNo = `BO-UNSAVED-${Date.now()}`;
+  }
+
+  const name = escapeHtml(customer.name);
+  const email = escapeHtml(customer.email);
+  const mobile = escapeHtml(customer.mobile);
+  const company = escapeHtml(customer.company);
+  const fileName = escapeHtml(data.file.originalname);
+  const recipientCount = parsed.rows.length;
+
+  // What the customer sees: never show the internal "UNSAVED" reference
+  const customerRef = dbSaved ? orderNo : "Pending";
+
+  // Step 6: emails. A mail failure is logged but does not fail the request.
+  let adminMail = null;
+  let userMail = null;
+
+  try {
+    // ================= EMAIL 1: to DC Wine & Spirits team =================
+    adminMail = await transporter.sendMail({
+      from: `DC Wine & Spirits <contact@dcwineandspirits.com>`,
+      replyTo: customer.email,
+      to: "contact@dcwineandspirits.com",
+      subject: `${dbSaved ? "" : "[NOT SAVED IN DB] "}New Bulk Order ${orderNo} from ${customer.name}`,
+      attachments: [
+        {
+          filename: data.file.originalname,
+          content: data.file.buffer,
+        },
+      ],
+      html: `
         <div style="font-family: ${FONT_STACK}; max-width: 620px; margin: 0 auto; background-color: ${COLOR_LIGHT}; padding: 30px;">
             <div style="background-color: ${COLOR_WHITE}; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.08);">
- 
-                <!-- Header Banner -->
+
                 <div style="background-color: ${COLOR_MAROON}; padding: 30px 35px;">
                     <h1 style="margin: 0; color: ${COLOR_WHITE}; font-size: 22px; font-weight: 700; letter-spacing: 0.5px;">
                         DC Wine &amp; Spirits
                     </h1>
                     <p style="margin: 6px 0 0; color: rgba(255,255,255,0.85); font-size: 14px;">
-                        New Bulk Order Form Submission
+                        New Bulk Order Form Submission &middot; ${escapeHtml(orderNo)}
                     </p>
                 </div>
- 
-                <!-- Body -->
+
                 <div style="padding: 30px 35px;">
- 
                     <p style="margin: 0 0 24px; color: #555; font-size: 15px;">
                         A customer has submitted a bulk order form. Details are below:
                     </p>
- 
+
+                    ${
+                      dbSaved
+                        ? ""
+                        : `<div style="background:#fff3cd; border-left:4px solid #e0a800; border-radius:8px; padding:14px 18px; margin-bottom:14px; color:#7a5b00; font-size:14px;">
+                        <strong>Heads up:</strong> this order could not be saved in the database. Please process it from the attached Excel file.
+                    </div>`
+                    }
+
+                    <div style="background: ${COLOR_LIGHT}; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 14px 18px; margin-bottom: 14px;">
+                        <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #999; font-weight: 700;">Order No</p>
+                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${escapeHtml(orderNo)}</p>
+                    </div>
+
                     <div style="background: ${COLOR_LIGHT}; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 14px 18px; margin-bottom: 14px;">
                         <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #999; font-weight: 700;">Name</p>
-                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${data?.name}</p>
+                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${name}</p>
                     </div>
- 
+
+                    ${
+                      company
+                        ? `<div style="background: ${COLOR_LIGHT}; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 14px 18px; margin-bottom: 14px;">
+                        <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #999; font-weight: 700;">Company</p>
+                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${company}</p>
+                    </div>`
+                        : ""
+                    }
+
                     <div style="background: ${COLOR_LIGHT}; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 14px 18px; margin-bottom: 14px;">
                         <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #999; font-weight: 700;">Email Address</p>
-                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${data?.email}</p>
+                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${email}</p>
                     </div>
- 
+
                     <div style="background: ${COLOR_LIGHT}; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 14px 18px; margin-bottom: 14px;">
                         <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #999; font-weight: 700;">Mobile Number</p>
-                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${data?.mobile_no}</p>
+                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${mobile}</p>
                     </div>
- 
+
+                    <div style="background: ${COLOR_LIGHT}; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 14px 18px; margin-bottom: 14px;">
+                        <p style="margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #999; font-weight: 700;">Recipients</p>
+                        <p style="margin: 4px 0 0; font-size: 15px; color: #333; font-weight: 500;">${recipientCount}</p>
+                    </div>
+
                     <div style="background: ${COLOR_LIGHT}; border: 1px solid #dddddd; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 18px 20px; margin-top: 6px;">
                         <p style="margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #999; font-weight: 700;">Attached File</p>
-                        <p style="margin: 0; font-size: 15px; color: #444;">${data?.file?.originalname || "No file attached"}</p>
+                        <p style="margin: 0; font-size: 15px; color: #444;">${fileName}</p>
                     </div>
- 
-                    <!-- CTA Button -->
+
                     <div style="text-align: center; margin-top: 28px;">
-                        <a href="mailto:${data?.email}"
+                        <a href="mailto:${email}"
                            style="display: inline-block; background-color: ${COLOR_MAROON}; color: ${COLOR_WHITE}; text-decoration: none; padding: 13px 32px; border-radius: 50px; font-size: 15px; font-weight: 600; letter-spacing: 0.5px;">
-                            Reply to ${data?.name}
+                            Reply to ${name}
                         </a>
                     </div>
- 
                 </div>
- 
-                <!-- Footer -->
+
                 <div style="background: ${COLOR_LIGHT}; padding: 16px 35px; text-align: center; border-top: 1px solid #e0e0e0;">
                     <p style="margin: 0; font-size: 12px; color: #aaa;">
                         This email was sent from the bulk order form at
                         <a href="https://dcwineandspirits.com/" style="color: ${COLOR_MAROON}; text-decoration: none;">dcwineandspirits.com</a>
                     </p>
                 </div>
- 
+
             </div>
         </div>
     `,
-    text: `
+      text: `
 New Bulk Order Submission - DC Wine & Spirits
 =====================================================
-Name:    ${data?.name}
-Email:   ${data?.email}
-Mobile:  ${data?.mobile_no}
-File:    ${data?.file?.originalname || "No file attached"}
+${dbSaved ? "" : "WARNING: NOT SAVED IN DATABASE - process from the attached file\n"}Order No:   ${orderNo}
+Name:       ${customer.name}
+Company:    ${customer.company || "-"}
+Email:      ${customer.email}
+Mobile:     ${customer.mobile}
+Recipients: ${recipientCount}
+File:       ${data.file.originalname}
 =====================================================
-Reply at: ${data?.email}
+Reply at: ${customer.email}
     `.trim(),
-  });
- 
-  // ================= EMAIL 2: confirmation to the user =================
-  const userMail = await transporter.sendMail({
-    from: `DC Wine & Spirits <contact@dcwineandspirits.com>`,
-    to: data?.email,
-    subject: `We've received your bulk order request`,
- 
-    html: `
+    });
+
+    // ================= EMAIL 2: confirmation to the user =================
+    userMail = await transporter.sendMail({
+      from: `DC Wine & Spirits <contact@dcwineandspirits.com>`,
+      to: customer.email,
+      subject: dbSaved
+        ? `We've received your bulk order request (${orderNo})`
+        : `We've received your bulk order request`,
+      html: `
         <div style="font-family: ${FONT_STACK}; max-width: 560px; margin: 0 auto; background-color: ${COLOR_LIGHT}; padding: 30px;">
             <div style="background-color: ${COLOR_WHITE}; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.08);">
- 
-                <!-- Header Banner -->
+
                 <div style="background-color: ${COLOR_MAROON}; padding: 30px 35px;">
                     <h1 style="margin: 0; color: ${COLOR_WHITE}; font-size: 22px; font-weight: 700; letter-spacing: 0.5px;">
                         DC Wine &amp; Spirits
                     </h1>
                     <p style="margin: 6px 0 0; color: rgba(255,255,255,0.85); font-size: 14px;">
-                        Bulk Order Request Received
+                        Bulk Order Request Received &middot; ${escapeHtml(customerRef)}
                     </p>
                 </div>
- 
-                <!-- Body -->
+
                 <div style="padding: 30px 35px;">
                     <p style="margin: 0 0 16px; color: #333; font-size: 16px; font-weight: 600;">
-                        Hi ${data?.name},
+                        Hi ${name},
                     </p>
                     <p style="margin: 0 0 20px; color: #555; font-size: 15px; line-height: 1.6;">
                         Thank you for submitting your bulk order form. Our team has received your
-                        request and will review it shortly. We'll get back to you at
-                        <strong>${data?.email}</strong> or call you at <strong>${data?.mobile_no}</strong>
-                        within 24 hours.
+                        request (<strong>${escapeHtml(customerRef)}</strong>) and will review it shortly.
+                        We'll get back to you at <strong>${email}</strong> or call you at
+                        <strong>${mobile}</strong> within 24 hours.
                     </p>
- 
+
                     <div style="background: ${COLOR_LIGHT}; border-left: 4px solid ${COLOR_MAROON}; border-radius: 8px; padding: 16px 20px; margin-top: 10px;">
                         <p style="margin: 0; font-size: 13px; color: #666; line-height: 1.6;">
                             If you have any urgent questions in the meantime, feel free to reach us at
@@ -234,31 +404,34 @@ Reply at: ${data?.email}
                         </p>
                     </div>
                 </div>
- 
-                <!-- Footer -->
+
                 <div style="background: ${COLOR_LIGHT}; padding: 16px 35px; text-align: center; border-top: 1px solid #e0e0e0;">
                     <p style="margin: 0; font-size: 12px; color: #aaa;">
-                        DC Wine &amp; Spirits ·
+                        DC Wine &amp; Spirits &middot;
                         <a href="https://dcwineandspirits.com/" style="color: ${COLOR_MAROON}; text-decoration: none;">dcwineandspirits.com</a>
                     </p>
                 </div>
- 
+
             </div>
         </div>
     `,
-    text: `
-Hi ${data?.name},
- 
+      text: `
+Hi ${customer.name},
+
 Thank you for submitting your bulk order form. Our team has received your
-request and will review it shortly. We'll get back to you at ${data?.email}
-or call you at ${data?.mobile_no} within 24 hours.
- 
+request (${customerRef}) and will review it shortly. We'll get back to you at
+${customer.email} or call you at ${customer.mobile} within 24 hours.
+
 Questions in the meantime? Reach us at contact@dcwineandspirits.com or
 call (202) 459-8489.
- 
+
 — DC Wine & Spirits
     `.trim(),
-  });
- 
-  return { adminMail, userMail };
+    });
+  } catch (mailError) {
+    console.error("Bulk order mail error:", orderNo, "dbSaved:", dbSaved, mailError);
+  }
+
+  // Step 7: done
+  return { orderNo, dbSaved, adminMail, userMail };
 };
