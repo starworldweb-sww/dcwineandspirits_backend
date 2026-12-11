@@ -34,13 +34,12 @@ export const cleanpayload = (body) => {
   const customer = {
     name: line(c.name, 100),
     email: line(c.email, 150),
-    mobile: phone10(c.mobile),
+    mobile: line(c.mobile, 20),
     company: line(c.company, 150),
     billing: str(c.billing, 400),
   };
   if (!customer.name) return fail("Name is required");
   if (!EMAIL_RE.test(customer.email)) return fail("Enter a valid email");
-  if (customer.mobile.length < 10) return fail("Enter a valid mobile number (min. 10 digits)");
   if (!customer.billing) return fail("Billing address is required");
 
   const rawRows = Array.isArray(body?.rows) ? body.rows : [];
@@ -53,8 +52,9 @@ export const cleanpayload = (body) => {
     const row = {
       srNo: i + 1,
       recipient: line(r?.recipient, 100),
+      company: line(r?.company, 255),
       address: str(r?.address, 300),
-      mobile: r?.mobile ? phone10(r.mobile) : "",
+      mobile: line(r?.mobile, 20),
       product: str(r?.product, 200),
       model: line(r?.model, 100),
       message: str(r?.message, 500),
@@ -62,8 +62,6 @@ export const cleanpayload = (body) => {
     };
     if (!row.recipient || !row.address || !row.product)
       return fail(`Row ${i + 1}: recipient, address and product are required`);
-    if (row.mobile && row.mobile.length !== 10)
-      return fail(`Row ${i + 1}: mobile must be 10 digits`);
     rows.push(row);
   }
 
@@ -426,6 +424,7 @@ export const saveBulkOrder = async ({ customer, rows, instructions, customerId =
             data: rows.map((row, index) => ({
               srNo: row.srNo ?? index + 1,
               recipientName: row.recipient,
+              companyName: row.company || null, // NEW: saves into bulk_order_item.company_name
               shippingAddress: row.address,
               mobileNo: row.mobile || null,
               productInput: row.product,

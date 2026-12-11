@@ -2443,6 +2443,7 @@ model BulkOrderItem {
   bulkOrderId     Int       @map("bulk_order_id") @db.UnsignedInt
   srNo            Int       @map("sr_no") @db.UnsignedInt
   recipientName   String    @map("recipient_name") @db.VarChar(128)
+  companyName     String?   @map("company_name") @db.VarChar(255)    // NEW: optional company name of the recipient
   shippingAddress String    @map("shipping_address") @db.Text
   mobileNo        String?   @map("mobile_no") @db.VarChar(32)
   productInput    String    @map("product_input") @db.VarChar(255)   // jo user ne Excel mein likha (naam ya code)
@@ -2453,7 +2454,6 @@ model BulkOrderItem {
   message         String?   @db.VarChar(500)
   remarks         String?   @db.VarChar(500)
 
-  // Order delete hone par uski rows bhi delete (agar DB mein FK hai)
   order           BulkOrder @relation(fields: [bulkOrderId], references: [bulkOrderId], onDelete: Cascade)
 
   @@map("bulk_order_item")
