@@ -40,8 +40,32 @@ const parseBulkOrderXlsx = async (fileBuffer) => {
     billing: readCell("C7"),
   };
 
-  // Recipient table: A = Sr. No., B = Recipient, C = Address, D = Mobile,
-  // E = Product, F = Message, G = Remarks
+  // Recipient table: columns row 9 ke header NAAM se dhundhe jaate hain,
+  // isliye naya template (Recipient Company Name) aur purana, dono chalenge.
+  // New:  A Sr.No | B Recipient | C Recipient Company | D Address | E Mobile | F Product | G Message | H Remarks
+  // Old:  A Sr.No | B Recipient | C Address | D Mobile | E Product | F Message | G Remarks
+  const headers = {};
+  sheet.getRow(9).eachCell((cell, colNumber) => {
+    headers[colNumber] = cellText(cell).trim().toLowerCase();
+  });
+
+  const findCol = (test, fallback) => {
+    const hit = Object.keys(headers).find((n) => test(headers[n]));
+    return hit ? Number(hit) : fallback;
+  };
+
+  const hasRecipientCompany = Object.values(headers).some((h) => h.includes("company"));
+
+  const col = {
+    recipient: findCol((h) => h.includes("recipient") && !h.includes("company"), 2),
+    company: findCol((h) => h.includes("company"), null),
+    address: findCol((h) => h.includes("address"), hasRecipientCompany ? 4 : 3),
+    mobile: findCol((h) => h.includes("mobile"), hasRecipientCompany ? 5 : 4),
+    product: findCol((h) => h.includes("product"), hasRecipientCompany ? 6 : 5),
+    message: findCol((h) => h.includes("message"), hasRecipientCompany ? 7 : 6),
+    remarks: findCol((h) => h.includes("remark"), hasRecipientCompany ? 8 : 7),
+  };
+
   const rows = [];
   for (
     let rowNumber = FIRST_RECIPIENT_ROW;
@@ -49,13 +73,15 @@ const parseBulkOrderXlsx = async (fileBuffer) => {
     rowNumber++
   ) {
     const excelRow = sheet.getRow(rowNumber);
+    const read = (c) => (c ? cellText(excelRow.getCell(c)).trim() : "");
     const recipientRow = {
-      recipient: cellText(excelRow.getCell(2)).trim(),
-      address: cellText(excelRow.getCell(3)).trim(),
-      mobile: cellText(excelRow.getCell(4)).trim(),
-      product: cellText(excelRow.getCell(5)).trim(),
-      message: cellText(excelRow.getCell(6)).trim(),
-      remarks: cellText(excelRow.getCell(7)).trim(),
+      recipient: read(col.recipient),
+      company: read(col.company),
+      address: read(col.address),
+      mobile: read(col.mobile),
+      product: read(col.product),
+      message: read(col.message),
+      remarks: read(col.remarks),
     };
 
     // Skip completely empty rows (the template has blank rows)
@@ -214,6 +240,8 @@ export const bulkOrderServices = async (data) => {
     name: (data?.name || parsed.customer.name || "").trim(),
     email: (data?.email || parsed.customer.email || "").trim(),
     mobile: normalizeMobile(data?.mobile_no || parsed.customer.mobile),
+    company: (data?.company_name || parsed.customer.company || "").trim(),
+
   };
 
   // Step 4: same validation as the online form
