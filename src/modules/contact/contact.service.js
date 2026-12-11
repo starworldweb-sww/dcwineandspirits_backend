@@ -1,6 +1,7 @@
 import { transporter } from "../../config/nodemiller.js";
 import ExcelJS from "exceljs"; // already installed if bulkorderhelper.js uses it
-import { cleanPayload, saveBulkOrder } from "../bulkorderr/bulkorderr.service.js";
+import { cleanpayload, saveBulkOrder } from "../bulkorderr/bulkorderr.service.js";
+// import { saveBulkOrder } from "../bulkorderr/bulkorderr.service.js";
 // ---- Excel template layout (change here if the template changes) ----
 const FIRST_RECIPIENT_ROW = 10; // header is on row 9, data starts on row 10
 const LAST_RECIPIENT_ROW = 25; // instructions are in C26, so recipients stop at row 25
@@ -217,7 +218,7 @@ export const bulkOrderServices = async (data) => {
   };
 
   // Step 4: same validation as the online form
-  const checked = cleanPayload({
+  const checked = cleanpayload({
     customer,
     rows: parsed.rows,
     instructions: parsed.instructions,

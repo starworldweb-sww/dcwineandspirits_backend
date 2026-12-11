@@ -29,7 +29,7 @@ const fail = (message) => ({ error: message });
 
 // The frontend checks too, but anyone can call this endpoint, so check again.
 // Returns { payload } (cleaned copy) or { error }.
-export const cleanPayload = (body) => {
+export const cleanpayload = (body) => {
   const c = body?.customer || {};
   const customer = {
     name: line(c.name, 100),
@@ -468,7 +468,7 @@ export const saveBulkOrder = async ({ customer, rows, instructions, customerId =
 // Default is the shared transporter (the parameter is only for tests)
 // ip: request ka IP (controller se req.ip pass karo), nahi diya to "0.0.0.0"
 export const bulkOrderrService = async (body, transporter = defaultTransporter, ip = "0.0.0.0") => {
-  const checked = cleanPayload(body);
+  const checked = cleanpayload(body);
   if (checked.error) {
     return { success: false, status: 400, message: checked.error };
   }

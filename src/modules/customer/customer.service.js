@@ -212,56 +212,23 @@ export const loginCustomer = async (data, ip, cookies = {}) => {
 
 export const registerCustomer = async (data, ip) => {
   const { firstname, lastname, email, telephone, password, newsletter } = data;
+
+  if (!firstname || !lastname || !email || !password) {
+    throw new Error("Missing required fields");
+  }
+
+  const cleanEmail = email.toLowerCase().trim();
   const newYorkTime = DateTime.now()
     .setZone("America/New_York")
     .toFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
 
   const existing = await prisma.oc_customer.findFirst({
-    where: { email: email.toLowerCase().trim() },
+    where: { email: cleanEmail },
   });
-
-  if (existing) {
-    throw new Error("Email already registered");
-  }
+  if (existing) throw new Error("Email already registered");
 
   const salt = generateSalt();
   const hashedPassword = hashPassword(password, salt);
-
-  if (newsletter) {
-    const existingEmail = await prisma.oc_journal3_newsletter.findFirst({
-      where: {
-        email: email,
-      },
-    });
-
-    if (existingEmail) {
-      throw new Error("You have already subscribed to our newsletter.");
-    }
-    const data = await prisma.oc_journal3_newsletter.create({
-      data: {
-        name: "",
-        email: email,
-        ip: ip,
-        store_id: 0,
-      },
-    });
-
-    await transporter.sendMail({
-      from: `"Dc Wine & Spirits"${process.env.MAIL_FROM_NAME}" <${process.env.MAIL_FROM}>`,
-      to: email,
-      subject: "Welcome! Here's your $10 coupon 🎁",
-      html: getNewsletterWelcomeTemplate(email),
-    });
-    await transporter.sendMail({
-      from: `" Dc Wine & Spirits "${process.env.MAIL_FROM_NAME}" <${process.env.MAIL_FROM}>`,
-      to: [
-        "contact@dcwineandspirits.com",
-        "order@dcwineandspirits.com"
-      ],
-      subject: "New Subscriber",
-      html: getNewsletterWelcomeTemplate(email)
-    });
-  }
 
   const newCustomer = await prisma.oc_customer.create({
     data: {
@@ -270,7 +237,7 @@ export const registerCustomer = async (data, ip) => {
       language_id: 1,
       firstname: firstname.trim(),
       lastname: lastname.trim(),
-      email: email.toLowerCase().trim(),
+      email: cleanEmail,
       telephone: telephone || "",
       fax: "",
       password: hashedPassword,
@@ -286,6 +253,39 @@ export const registerCustomer = async (data, ip) => {
       image: "",
     },
   });
+
+  // 2) Newsletter: already subscribed ho to error nahi, bas skip
+  if (newsletter) {
+    try {
+      const existingSub = await prisma.oc_journal3_newsletter.findFirst({
+        where: { email: cleanEmail },
+      });
+
+      if (!existingSub) {
+        await prisma.oc_journal3_newsletter.create({
+          data: { name: "", email: cleanEmail, ip, store_id: 0 },
+        });
+
+        await transporter.sendMail({
+          from: `"${process.env.MAIL_FROM_NAME}" <${process.env.MAIL_FROM}>`,
+          to: cleanEmail,
+          subject: "Welcome! Here's your $10 coupon 🎁",
+          html: getNewsletterWelcomeTemplate(cleanEmail),
+        });
+
+        await transporter.sendMail({
+          from: `"${process.env.MAIL_FROM_NAME}" <${process.env.MAIL_FROM}>`,
+          to: ["contact@dcwineandspirits.com", "order@dcwineandspirits.com"],
+          subject: "New Subscriber",
+          text: `New subscriber: ${cleanEmail}`,
+        });
+      }
+    } catch (err) {
+      console.error("Newsletter step failed:", err); // registration na rukey
+    }
+  }
+
+
 
   await prisma.oc_customer_activity.create({
     data: {
